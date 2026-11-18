@@ -242,7 +242,6 @@ dependencies = [
     { name = "fastf1" },
     { name = "numpy" },
     { name = "pandas" },
-    { name = "requests" },
     { name = "scipy" },
 ]
 
@@ -251,7 +250,6 @@ requires-dist = [
     { name = "fastf1" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "pandas", specifier = ">=3.0.6" },
-    { name = "requests", specifier = ">=2.34.2" },
     { name = "scipy", specifier = ">=1.18.1" },
 ]
 
