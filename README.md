@@ -1,130 +1,154 @@
-# F1 MVP: does practice pace beat form for predicting qualifying?
+# f1-mvp: Formula 1 podium predictor
 
-**The theory.** In F1 Fantasy your lineup locks at the start of Qualifying (Sprint weekends: at the start of
-the Sprint), so the grid is unknown when you pick. What you *do* know is recent form and Friday/Saturday
-practice. If practice pace predicts the qualifying order clearly better than form alone, it is worth building a
-pace-based model (and it is also how car upgrades show up before the lock). If not, it is not.
+`f1-mvp` predicts the top three finishers of a Formula 1 Grand Prix. It makes the prediction after the last session
+before the race and learns from the whole weekend:
 
-This MVP answers that one question with about 400 lines. It does not build a fantasy predictor yet.
+- **Practice 1, 2 and 3**: each driver's best lap and long-run pace
+- **Qualifying**: position and gap to pole
+- **Sprint weekends**: Sprint Qualifying pace and the Sprint result
+- **Form**: weighted results of the driver and the team in earlier races
 
-| File | What it does |
+All data comes from [FastF1](https://github.com/theOehrly/Fast-F1). The model is trained only on races that happened
+before the one it predicts, so a backtest shows how it would have done at the time.
+
+## Setup
+
+You need Python 3.13 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+```
+
+### F1 account (needed for practice data)
+
+FastF1 reads lap timing (practice and qualifying laps) from F1's live-timing archive, which needs a free F1 account.
+Results, grids, qualifying and the Sprint load without one.
+
+```bash
+export F1_USERNAME="you@example.com"
+export F1_PASSWORD="..."
+```
+
+Without these variables the practice features are empty for every weekend not already in the local cache, and the
+model learns from qualifying, the grid, the Sprint and form only. Set them and run `f1-mvp fetch` again: weekends
+saved without lap timing are downloaded again.
+
+## Usage
+
+```bash
+uv run f1-mvp fetch                          # download 2022 to this season (cached; re-run after each weekend)
+uv run f1-mvp fetch --years 2025 2026        # only some seasons
+uv run f1-mvp list                           # stored weekends: Sprint or not, race run, lap timing present
+
+uv run f1-mvp predict                        # podium of the latest stored weekend
+uv run f1-mvp predict --year 2026 --round 21 # a given weekend (race run or still to come)
+uv run f1-mvp predict --update               # download this season's latest sessions first
+
+uv run f1-mvp backtest                       # how good is it? predict every past race from earlier races only
+uv run f1-mvp backtest -v --save results.csv # list every race and save the scores
+```
+
+FastF1 allows 500 requests per hour, so the first full `fetch` stops partway: the weekends downloaded so far are
+kept, and running the same command an hour later continues where it stopped.
+
+`predict` and `backtest` take `--model logreg` (logistic regression, the default) or `--model gbm` (gradient
+boosting). Both commands also accept `--min-train N`, the number of earlier races needed before predicting
+(default 10).
+
+Example output:
+
+```text
+$ uv run f1-mvp predict --year 2024 --round 15
+2024 round 15 Dutch Grand Prix (conventional weekend)
+Model: logreg, trained on 58 earlier races
+
+Predicted podium:
+  P1  NOR  McLaren                podium 82.5%   win 49.4%   (qualified P1)
+  P2  VER  Red Bull               podium 69.8%   win 20.4%   (qualified P2)
+  P3  PIA  McLaren                podium 69.2%   win 17.8%   (qualified P3)
+
+Next most likely:
+      RUS  Mercedes               podium 36.0%
+      LEC  Ferrari                podium 25.2%
+      PER  Red Bull               podium 23.6%
+
+Starting-grid podium (baseline): NOR-VER-PIA
+Actual podium:                   NOR-VER-LEC
+```
+
+### Predicting an upcoming race
+
+Run `uv run f1-mvp predict --update` after qualifying (and on Sprint weekends after the Sprint). The weekend is
+saved with an empty race result, predicted from all earlier races, and downloaded again once the race has run.
+
+## How it works
+
+```text
+FastF1 sessions ──► data.py ──► data/weekends/<year>_<round>.csv ──► features.py ──► model.py ──► P1 / P2 / P3
+```
+
+| Module | What it does |
 |---|---|
-| `fetch_openf1.py` | Downloads sessions, practice laps, qualifying/race/sprint results, grids and drivers from [OpenF1](https://openf1.org) (free, no key, 2023 onwards) and writes `weekends.csv` |
-| `fetch_fastf1.py` | The same `weekends.csv` from [FastF1](https://github.com/theOehrly/Fast-F1) (MIT licence): no live-session lockout, and data from 2018 so 2022 can be included |
-| `theory_test.py` | Qualifying order: does practice pace beat form? Leakage-free predictors, walk-forward, per-session table, verdict |
-| `race_test.py` | **The real target:** predicts RACE and SPRINT finishing order at three moments (before practice, at the lineup lock, after qualifying) and measures what each extra piece of information is worth |
-| `predict_race.py` | **Replay a past race:** predicts it using only what was known before the event, then compares driver by driver with the real result |
-| `selftest.py` | Runs everything against a fake OpenF1 server with a planted signal and a no-signal control. No internet needed |
+| `src/f1_mvp/data.py` | Loads each weekend's sessions with FastF1 and flattens them to one row per driver: best-lap and long-run gap (%) in each practice session and Sprint Qualifying, qualifying position and gap to pole, Sprint grid and result, race grid and result |
+| `src/f1_mvp/features.py` | Turns the rows into features. Positions become within-weekend percentiles (0 = best, 1 = worst). Form is an exponentially weighted average of earlier races only (half-life 4 races), for the driver and the team |
+| `src/f1_mvp/model.py` | Two classifiers on the same features: P(podium) picks the three drivers, P(win) puts them in order. Includes the walk-forward backtest |
+| `src/f1_mvp/cli.py` | The `f1-mvp` command |
 
-## Which data source?
+Features:
 
-| | OpenF1 (`fetch_openf1.py`) | FastF1 (`fetch_fastf1.py`) |
-|---|---|---|
-| Install | nothing extra | `pip install fastf1` |
-| History | 2023 onwards | 2018 onwards (2022 reset year included) |
-| During a race weekend | **locked (HTTP 401) while a session is live**; use `--wait 90` or retry later | not affected |
-| Speed | rate limit 30 requests/min | downloads per session, cached; slower on first run |
+| Group | Features |
+|---|---|
+| Practice | best-lap rank in FP1, FP2, FP3 and Sprint Qualifying; mean rank; long-run rank; team's mean rank |
+| Qualifying and grid | qualifying position, gap to pole, starting position, places lost to grid penalties |
+| Sprint | Sprint weekend flag, Sprint finishing position (a retirement counts as last), places gained in the Sprint |
+| Form | driver and team average finishing position, driver and team podium rate, driver qualifying form |
 
-Both write the same file, so `theory_test.py` and `race_test.py` do not care which one you used. **Use one source for
-all years** (team names differ slightly between the two, which affects carry-over form): to compare, write to a
-separate file, e.g. `python fetch_fastf1.py --out weekends_fastf1.csv`, then `python theory_test.py --data weekends_fastf1.csv`.
+Sessions that did not happen (FP2 and FP3 on Sprint weekends, a Sprint on a normal weekend) are left missing; both
+models handle missing values.
 
-## Run it
+## Accuracy
 
-```bash
-pip install pandas numpy scipy requests
+Walk-forward backtest: every race is predicted only from the races before it. The benchmark is the simplest
+possible guess, the first three cars on the starting grid. The figures below cover 49 races (2022 round 11 to
+2024 round 15; the first 10 races are used only for training). Lap timing was available for 2022 only, so for
+2023 and 2024 the model saw qualifying, the grid, the Sprint and form, but no practice pace.
 
-python selftest.py          # 5 seconds, no internet: proves the pipeline works
-python fetch_openf1.py      # first run ~20 minutes (OpenF1 allows 30 requests/min); results are cached
-# or: pip install fastf1 && python fetch_fastf1.py
-python theory_test.py       # qualifying-order test (re-run any time; it reads weekends.csv)
-python race_test.py         # race and Sprint prediction by information moment
+```text
+                              logreg   gbm   starting grid
+podium drivers right (of 3)     1.92  1.80            2.00
+exact positions right (of 3)    1.12  1.08            0.98
+winner right                    0.65  0.65            0.53
+whole podium in order           0.06  0.04            0.08
+
+mean Brier score of P(podium): logreg 0.069, gbm 0.078
 ```
 
-Useful options: `python fetch_openf1.py --years 2025 2026` for a quicker first look (~8 minutes).
-Run `fetch_openf1.py` again after each race weekend; only new weekends are downloaded. If you fetched with an earlier
-version, run it once more: it adds the race grid and Sprint results (a few minutes, everything else is cached).
+What this shows:
 
-## Replay a past race and see how good the prediction was
+- **The winner is where the model adds most**: 65% right against 53% for "pole sitter wins". It also gets more
+  exact positions right than the grid.
+- **Picking the three podium drivers is about as good as the grid, slightly worse.** Qualifying already holds most of
+  what is known before the race; the model mostly reorders those drivers.
+- **Logistic regression is the default** because it matches or beats gradient boosting on every measure and its
+  probabilities are better calibrated (lower Brier score).
+- With practice lap timing for every season (set the F1 account variables and fetch again) the model has more to
+  learn from; run `uv run f1-mvp backtest` afterwards to see whether it helps.
+
+## Tests
 
 ```bash
-python predict_race.py                       # the most recent race in weekends.csv
-python predict_race.py --list                # every weekend you can replay
-python predict_race.py --year 2026 --round 12
-python predict_race.py --sprint              # the most recent Sprint instead
-python predict_race.py --save                # also writes prediction_<year>_r<round>.csv
+uv run pytest
 ```
 
-It prints, for every driver, the actual finish next to the predicted finish at three moments (`pre` = before practice,
-`lock` = after practice before qualifying, `post` = after qualifying), plus an error column (`--stage` picks which one).
-Then a scorecard against the plain starting grid (the benchmark): rank correlation, average places off, share within
-±2 places, podium and top-10 hits, and whether the winner was right. Finally, how this race compares with every other
-weekend ("better than 63% of weekends") and the biggest misses. Retirements are listed but not scored.
+The tests run without network access. They use synthetic sessions and a synthetic season with a planted signal, and
+they check for leakage: a weekend's features must not change when its own race result changes, and the backtest
+must never train on the race it predicts.
 
-Only earlier weekends are used for training and only information available at each moment is used, so it is an honest
-"what would I have predicted". Re-run `fetch_openf1.py` / `fetch_fastf1.py` once so `weekends.csv` has the event names.
+## Limits
 
-## What you will see (theory_test.py)
-
-Three tables (all weekends / latest season / first 3 rounds of each season), each with, per predictor:
-
-- **quali order**: rank correlation between the predicted and real qualifying order (1.0 = perfect)
-- **places off**: average distance between predicted and real grid slot
-- **top-10 hit**: share of the real top 10 that the predictor also put in its top 10
-- **pole hit**: how often it picked the pole sitter
-- **vs race**: the same predicted order against the race finishing order
-
-After the three tables, a fourth shows **which practice session carries the signal** (FP1, FP2, FP3, Sprint
-Qualifying), each compared with form on the weekends that have it.
-
-Predictors: `form_carry` (form carried over from last season), `form_season` (form restarted each season, which is
-what a rules reset like 2026 forces), `practice_pace`, a 50/50 `blend`, and `ridge(form+pace)` learned walk-forward.
-
-Then the verdict, from the paired weekend-by-weekend difference between the ridge model and the better form baseline:
-
-| Verdict | Meaning | Next step |
-|---|---|---|
-| SUPPORTED | gain of at least 0.05 and its 95% interval is above zero | build the pace model (long-run pace, fuel/tyre adjustment), then the fantasy-points simulation |
-| WEAK | helps, but less than 0.05 | consider only if cheap; look at the 2026 and early-round rows first |
-| INCONCLUSIVE | within noise | fetch more seasons before deciding |
-| NOT SUPPORTED | worse than form | stop; practice best-laps are too crude, which would point at long-run pace instead |
-
-Read the "latest season" and "first 3 rounds" tables too: the 2026 car reset is exactly where `form_carry` should
-look worst and practice should help most.
-
-## Limits (read before trusting the verdict)
-
-- **Crude pace measure.** A driver's best practice lap ignores fuel load, tyre compound and engine modes, and wet
-  or red-flagged sessions distort it. A "no" here does not rule out better pace features; a "yes" is a real signal.
-- **Data starts in 2023 with OpenF1.** Use `fetch_fastf1.py` to include 2022 (the last big rules reset) and earlier.
-- **Sprint weekends** use Practice 1 + Sprint Qualifying as the pre-lock information; the Sprint race itself is not used.
-- **It predicts qualifying, not fantasy points.** Race pace, retirements and the F1 Fantasy scoring come later.
-- **No news or upgrade announcements.** Upgrades only show up through practice pace here.
-- OpenF1 is free for personal, non-commercial use (CC BY-NC-SA). The Live Pulse API was not used: it is a paid
-  RapidAPI service aimed at live data.
-
-## race_test.py: how to read it
-
-Predictors, by when you could run them:
-
-| Name | Information | Moment |
-|---|---|---|
-| `A: form only` | recent race and qualifying form of driver and team | before practice |
-| `B: form+practice` | A + practice best-lap pace | after practice, before qualifying (the lineup lock) |
-| `C: grid only` | the starting grid, nothing else | after qualifying: **the benchmark to beat** |
-| `C: grid+form+practice` | everything | after qualifying |
-
-Columns: **order** is rank correlation with the real finishing order (retirements excluded); **winner / podium / top-10**
-are hit rates for the predicted winner, top 3 and top 10. The "worth of each piece" lines are paired by weekend with a
-95% interval and flagged `real`, `within noise` or `worse`.
-
-The Sprint table scores the race-trained models on Sprint weekends, with the Sprint grid (the Sprint Qualifying order)
-in place of the race grid. There are only about 17 Sprint weekends in 2023-2026, so read it loosely.
-
-Not covered yet: retirement probabilities, win/podium probabilities, and the F1 Fantasy scoring.
-
-## If OpenF1 says "denied access (401)"
-
-OpenF1 blocks its API while a live F1 session is running, so it fails during race weekends (Friday to Sunday). Nothing is
-wrong with your files and your cache is safe. Retry after the session, run `python fetch_openf1.py --wait 90`
-(it retries every minute for up to 90 minutes), set `OPENF1_TOKEN` if you have an access token, or use `fetch_fastf1.py`.
+- Practice pace is taken as is: fuel load, tyre compound and engine modes are not modelled, and wet or red-flagged
+  sessions distort it.
+- Retirements are not predicted beyond what form shows. They are the main source of error.
+- Before the race the official grid (after penalties) is not yet published, so the qualifying order is used; the
+  `grid_penalty` feature is learned from past races only.
+- In the first races after a big rule change (2022, 2026), earlier form says less than usual.

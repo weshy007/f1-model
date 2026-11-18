@@ -1,7 +1,7 @@
 [project]
 name = "f1-mvp"
 version = "0.1.0"
-description = "Add your description here"
+description = "Predict the Formula 1 race podium from practice, qualifying and Sprint sessions using FastF1"
 readme = "README.md"
 authors = [
     { name = "Weshy Joe", email = "josephwaweru96@gmail.com" }
