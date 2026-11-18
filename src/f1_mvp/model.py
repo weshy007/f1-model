@@ -42,13 +42,16 @@ class PodiumModel:
     podium_clf: object = field(default=None, repr=False)
     win_clf: object = field(default=None, repr=False)
     n_train_weekends: int = 0
+    columns: list[str] = field(default_factory=list)
 
     def fit(self, train: pd.DataFrame) -> PodiumModel:
         """Fit on feature rows (from ``build_features``) of weekends whose race has been run."""
         train = train[train["race_done"]]
         if train["podium"].nunique() < 2:
             raise ValueError("Need weekends with race results to train on.")
-        x = feature_matrix(train)
+        # features that never occur in the training races (e.g. Sprint Qualifying before 2023) are left out
+        self.columns = [c for c in FEATURES if train[c].notna().any()]
+        x = feature_matrix(train, self.columns)
         self.podium_clf = make_classifier(self.kind).fit(x, train["podium"])
         self.win_clf = make_classifier(self.kind).fit(x, train["winner"])
         self.n_train_weekends = int(train["t"].nunique())
@@ -58,7 +61,7 @@ class PodiumModel:
         """One weekend's drivers with ``p_podium``, ``p_win`` and ``predicted`` position (1-3, else NaN)."""
         if self.podium_clf is None:
             raise RuntimeError("Model is not fitted.")
-        x = feature_matrix(weekend)
+        x = feature_matrix(weekend, self.columns)
         out = weekend.copy()
         out["p_podium"] = self.podium_clf.predict_proba(x)[:, 1]
         out["p_win"] = self.win_clf.predict_proba(x)[:, 1]

@@ -96,5 +96,5 @@ def build_features(raw: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["t", "quali_pos"]).reset_index(drop=True)
 
 
-def feature_matrix(df: pd.DataFrame) -> np.ndarray:
-    return df[FEATURES].to_numpy(dtype=float)
+def feature_matrix(df: pd.DataFrame, columns: list[str] | None = None) -> np.ndarray:
+    return df[columns or FEATURES].to_numpy(dtype=float)

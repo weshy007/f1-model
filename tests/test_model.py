@@ -66,3 +66,13 @@ def test_predicts_a_weekend_whose_race_is_pending():
     assert ranked["predicted"].notna().sum() == 3
     assert ranked["p_podium"].between(0, 1).all()
     assert model.n_train_weekends == 19
+
+
+@pytest.mark.parametrize("kind", MODEL_KINDS)
+def test_feature_missing_from_all_training_races(kind):
+    """Sprint Qualifying did not exist in 2022: a column with no data at all must not break training."""
+    df = build_features(synthetic_world(n_weekends=15))
+    df.loc[df["t"] < 14, "sq_rank"] = float("nan")
+    model = PodiumModel(kind).fit(df[df["t"] < 14])
+    assert "sq_rank" not in model.columns
+    assert model.predict(df[df["t"] == 14])["predicted"].notna().sum() == 3
