@@ -51,6 +51,10 @@ COLUMNS = [
 SessionLoader = Callable[[int, int, str, bool], Any]
 
 
+class RateLimited(RuntimeError):
+    """FastF1's request limit (500 calls per hour) was reached; try again later."""
+
+
 # --------------------------------------------------------------------------- pure transforms
 
 
@@ -228,9 +232,13 @@ def load_fastf1_session(year: int, rnd: int, name: str, laps: bool):
     """Load one FastF1 session; returns None if it cannot be loaded."""
     import fastf1
 
+    from fastf1.exceptions import RateLimitExceededError
+
     try:
         session = fastf1.get_session(year, rnd, name)
         session.load(laps=laps, telemetry=False, weather=False, messages=laps)
+    except RateLimitExceededError as error:
+        raise RateLimited(str(error)) from error
     except Exception as error:  # noqa: BLE001 - network/data problems vary widely
         log.warning("%s round %s %s: %s: %s", year, rnd, name, type(error).__name__, error)
         return None
@@ -253,8 +261,12 @@ class _ResultsOnly:
 def event_schedule(year: int) -> pd.DataFrame:
     """The season's Grand Prix weekends with their session names and UTC start times."""
     import fastf1
+    from fastf1.exceptions import RateLimitExceededError
 
-    schedule = fastf1.get_event_schedule(year, include_testing=False)
+    try:
+        schedule = fastf1.get_event_schedule(year, include_testing=False)
+    except RateLimitExceededError as error:
+        raise RateLimited(str(error)) from error
     rows = []
     for _, event in schedule.iterrows():
         sessions = {}
@@ -277,11 +289,17 @@ def fetch_weekend(
     session_times: dict[str, pd.Timestamp],
     now: pd.Timestamp,
     loader: SessionLoader = load_fastf1_session,
+    practice: bool = True,
 ) -> pd.DataFrame:
-    """Load every session of a weekend that has already finished and build its driver rows."""
+    """Load every session of a weekend that has already finished and build its driver rows.
+
+    With ``practice=False`` the practice and Sprint Qualifying sessions are not requested at all.
+    """
     loaded = {}
     for name, start in session_times.items():
         if name not in PRACTICE_SESSIONS and name not in ("Qualifying", "Sprint", "Race"):
+            continue
+        if name in PRACTICE_SESSIONS and not practice:
             continue
         if pd.isna(start) or start + pd.Timedelta(hours=3) > now:
             continue  # not finished yet
@@ -321,30 +339,52 @@ def update(
     schedule: Callable[[int], pd.DataFrame] = event_schedule,
     loader: SessionLoader = load_fastf1_session,
 ) -> list[Path]:
-    """Download every weekend of ``years`` that has started, skipping weekends already stored complete."""
+    """Download every weekend of ``years`` that has started, skipping weekends already stored complete.
+
+    Without F1 account credentials, practice sessions stop being requested once one weekend comes
+    back without lap timing: each attempt costs requests against FastF1's hourly limit for nothing.
+    When that limit is reached the weekends saved so far are kept and the run stops; run it again later.
+    """
     now = now if now is not None else pd.Timestamp.now(tz="UTC").tz_localize(None)
-    written = []
-    for year in years:
-        for _, event in schedule(year).iterrows():
-            times = event["sessions"]
-            if "Qualifying" not in times or "Race" not in times:
-                continue
-            if pd.isna(times["Qualifying"]) or times["Qualifying"] + pd.Timedelta(hours=3) > now:
-                continue  # qualifying not run yet: nothing to predict from
-            path = weekend_path(data_dir, year, event["round"])
-            if not refresh and _is_complete(path):
-                continue
-            frame = fetch_weekend(year, event["round"], event["event"], event["event_date"], times, now, loader)
-            if frame.empty:
-                progress(f"  ! {year} round {event['round']} {event['event']}: no qualifying results, skipped")
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            frame.to_csv(path, index=False)
-            written.append(path)
-            pace = "with lap timing" if frame[[f"{s}_best" for s in SESSION_KEYS]].notna().any().any() else "results only"
-            status = "race done" if frame["race_done"].any() else "race pending"
-            progress(f"{year} round {event['round']:>2} {event['event']}: {status}, {pace}")
+    written: list[Path] = []
+    state = {"practice": True}
+    try:
+        for year in years:
+            _update_year(data_dir, year, now, refresh, progress, schedule, loader, written, state)
+    except RateLimited:
+        progress(
+            f"\nFastF1's request limit (500 per hour) was reached after {len(written)} weekend(s). "
+            "They are saved; run the same command again in an hour to continue."
+        )
     return written
+
+
+def _update_year(data_dir, year, now, refresh, progress, schedule, loader, written, state) -> None:
+    """Download one season's weekends into ``data_dir``; appends saved paths to ``written``."""
+    for _, event in schedule(year).iterrows():
+        times = event["sessions"]
+        if "Qualifying" not in times or "Race" not in times:
+            continue
+        if pd.isna(times["Qualifying"]) or times["Qualifying"] + pd.Timedelta(hours=3) > now:
+            continue  # qualifying not run yet: nothing to predict from
+        path = weekend_path(data_dir, year, event["round"])
+        if not refresh and _is_complete(path):
+            continue
+        frame = fetch_weekend(
+            year, event["round"], event["event"], event["event_date"], times, now, loader, state["practice"]
+        )
+        if frame.empty:
+            progress(f"  ! {year} round {event['round']} {event['event']}: no qualifying results, skipped")
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(path, index=False)
+        written.append(path)
+        has_pace = bool(frame[[f"{s}_best" for s in SESSION_KEYS]].notna().any().any())
+        status = "race done" if frame["race_done"].any() else "race pending"
+        progress(f"{year} round {event['round']:>2} {event['event']}: {status}, {'with lap timing' if has_pace else 'results only'}")
+        if state["practice"] and not has_pace and not has_f1_credentials():
+            state["practice"] = False
+            progress("  (no lap timing without an F1 account: practice sessions are skipped for the rest of this run)")
 
 
 def load_weekends(data_dir: Path) -> pd.DataFrame:

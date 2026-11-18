@@ -156,3 +156,44 @@ def test_load_weekends_roundtrip(tmp_path):
     assert len(loaded) == len(world)
     assert loaded["race_done"].dtype == bool
     assert data.load_weekends(tmp_path / "empty").empty
+
+
+def _two_weekend_schedule():
+    rows = []
+    for rnd in (1, 2):
+        day = pd.Timestamp(f"2024-05-0{2 * rnd}")
+        times = {"Practice 1": day, "Qualifying": day + pd.Timedelta(hours=20), "Race": day + pd.Timedelta(days=1)}
+        rows.append({"round": rnd, "event": f"E{rnd}", "event_date": day, "sessions": times})
+    return lambda year: pd.DataFrame(rows)
+
+
+def test_update_stops_cleanly_on_rate_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("F1_USERNAME", raising=False)
+    sessions = _weekend_sessions()
+
+    def loader(year, rnd, name, laps):
+        if rnd == 2:
+            raise data.RateLimited("500 calls/h")
+        return sessions.get(name)
+
+    messages = []
+    written = data.update(tmp_path, [2024], now=pd.Timestamp("2024-06-01"), progress=messages.append,
+                          schedule=_two_weekend_schedule(), loader=loader)  # fmt: skip
+    assert written == [data.weekend_path(tmp_path, 2024, 1)]
+    assert "request limit" in messages[-1]
+
+
+def test_update_stops_requesting_practice_without_lap_timing(tmp_path, monkeypatch):
+    monkeypatch.delenv("F1_USERNAME", raising=False)
+    sessions = _weekend_sessions()
+    sessions["Practice 1"] = session(laps=None)  # lap timing unavailable
+    calls = []
+
+    def loader(year, rnd, name, laps):
+        calls.append((rnd, name))
+        return sessions.get(name)
+
+    data.update(tmp_path, [2024], now=pd.Timestamp("2024-06-01"), progress=lambda m: None,
+                schedule=_two_weekend_schedule(), loader=loader)  # fmt: skip
+    assert (1, "Practice 1") in calls
+    assert (2, "Practice 1") not in calls and (2, "Qualifying") in calls
