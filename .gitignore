@@ -8,5 +8,5 @@ wheels/
 
 # Virtual environments
 .venv
-/cache
+/data
 /fastf1_cache
