@@ -109,30 +109,44 @@ models handle missing values.
 ## Accuracy
 
 Walk-forward backtest: every race is predicted only from the races before it. The benchmark is the simplest
-possible guess, the first three cars on the starting grid. The figures below cover 49 races (2022 round 11 to
-2024 round 15; the first 10 races are used only for training). Lap timing was available for 2022 only, so for
-2023 and 2024 the model saw qualifying, the grid, the Sprint and form, but no practice pace.
+possible guess, the first three cars on the starting grid. The figures cover 102 races, 2022 round 11 to 2026
+round 20 (the first 10 races are used only for training). Lap timing was available for 2022 only, so from 2023 on
+the model saw qualifying, the grid, the Sprint and form, but no practice pace.
 
 ```text
                               logreg   gbm   starting grid
-podium drivers right (of 3)     1.92  1.80            2.00
-exact positions right (of 3)    1.12  1.08            0.98
-winner right                    0.65  0.65            0.53
-whole podium in order           0.06  0.04            0.08
+podium drivers right (of 3)     2.00  1.90            1.99
+exact positions right (of 3)    0.98  0.98            1.05
+winner right                    0.55  0.59            0.59
+whole podium in order           0.05  0.05            0.09
 
-mean Brier score of P(podium): logreg 0.069, gbm 0.078
+mean Brier score of P(podium): logreg 0.068, gbm 0.072
 ```
+
+By season (logistic regression against the grid):
+
+| Season | podium drivers right, model | podium drivers right, grid | winner right, model | winner right, grid |
+|---|---|---|---|---|
+| 2022 | 1.92 | 1.92 | 33% | 42% |
+| 2023 | 1.77 | 1.91 | 91% | 64% |
+| 2024 | 2.04 | 2.00 | 46% | 46% |
+| 2025 | 2.33 | 2.25 | 46% | 67% |
+| 2026 | 1.85 | 1.80 | 50% | 70% |
 
 What this shows:
 
-- **The winner is where the model adds most**: 65% right against 53% for "pole sitter wins". It also gets more
-  exact positions right than the grid.
-- **Picking the three podium drivers is about as good as the grid, slightly worse.** Qualifying already holds most of
-  what is known before the race; the model mostly reorders those drivers.
-- **Logistic regression is the default** because it matches or beats gradient boosting on every measure and its
-  probabilities are better calibrated (lower Brier score).
-- With practice lap timing for every season (set the F1 account variables and fetch again) the model has more to
-  learn from; run `uv run f1-mvp backtest` afterwards to see whether it helps.
+- **Without practice data, the model does not beat the starting grid.** It finds the same number of podium drivers
+  (2.00 against 1.99 of 3) and picks the winner slightly less often (55% against 59%). Qualifying already holds most
+  of what is known before the race.
+- **It does best when one car dominates**: in 2023 it picked 91% of winners, against 64% for the pole sitter,
+  because form told it who would win from wherever they started. In closer seasons (2025, 2026) form misleads it
+  and the pole sitter is the better bet.
+- **What it adds over the grid is the probabilities**: a podium and win chance for every driver, which the grid
+  cannot give. They are reasonably calibrated (Brier score 0.068).
+- **Logistic regression is the default**: it finds more podium drivers than gradient boosting and its
+  probabilities are better calibrated.
+- **Practice pace is the untested part.** Set the F1 account variables, run `uv run f1-mvp fetch` (weekends saved
+  without lap timing are downloaded again) and then `uv run f1-mvp backtest` to see whether it helps.
 
 ## Tests
 
