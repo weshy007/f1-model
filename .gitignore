@@ -12,3 +12,4 @@ wheels/
 /data
 /fastf1_cache
 .env
+/models

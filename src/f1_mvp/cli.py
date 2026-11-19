@@ -1,15 +1,16 @@
-"""Command line: ``f1-mvp fetch | list | backtest | predict``."""
+"""Command line: ``f1-mvp fetch | list | dataset | train | backtest | predict``."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from f1_mvp import data
+from f1_mvp import data, dataset, training
 from f1_mvp.features import build_features
 from f1_mvp.model import MODEL_KINDS, PodiumModel, actual_podium, backtest, by_season, grid_podium, summarize
 
@@ -42,6 +43,40 @@ def cmd_list(args) -> None:
         lap_timing=(pace_cols[0], lambda s: bool(raw.loc[s.index, pace_cols].notna().any().any())),
     )  # fmt: skip
     print(summary.reset_index().to_string(index=False))
+
+
+def _split_config(args) -> dataset.SplitConfig:
+    return dataset.SplitConfig(train_until=args.train_until, validation=args.validation, test=args.test)
+
+
+def _build_dataset(args) -> pd.DataFrame:
+    raw = data.load_weekends(Path(args.data_dir))
+    if raw.empty:
+        sys.exit(f"No data in {args.data_dir}. Run: f1-mvp fetch")
+    return dataset.build_dataset(raw, _split_config(args))
+
+
+def cmd_dataset(args) -> None:
+    ds = _build_dataset(args)
+    out = Path(args.out)
+    path = dataset.save(ds, _split_config(args), out)
+    card = json.loads((out / "dataset_card.json").read_text())
+    print(f"Wrote {path} ({len(ds)} rows) and {out / 'dataset_card.json'}\n")
+    print(f"{'split':<11}{'races':>6}{'rows':>7}  {'seasons':<20}{'podium rate':>12}{'practice missing':>18}")
+    for name, info in card["splits"].items():
+        seasons = ", ".join(map(str, info["seasons"]))
+        print(f"{name:<11}{info['races']:>6}{info['rows']:>7}  {seasons:<20}{info['podium_rate']:>12.3f}{info['missing_rate']['practice_rank']:>18.0%}")
+
+
+def cmd_train(args) -> None:
+    ds = _build_dataset(args)
+    out = Path(args.out)
+    dataset_path = dataset.save(ds, _split_config(args), Path(args.dataset_out))
+    card = json.loads((dataset_path.parent / "dataset_card.json").read_text())
+    result = training.run(ds, n_boot=args.bootstrap, seed=args.seed)
+    print(training.format_report(result))
+    artifact = training.save(result, out, card)
+    print(f"\nSaved {artifact} and {out / 'report.json'}")
 
 
 def cmd_backtest(args) -> None:
@@ -77,16 +112,24 @@ def cmd_predict(args) -> None:
             sys.exit(f"{args.year} round {args.round} is not in the data. Run: f1-mvp fetch --years {args.year}")
         t = int(match["t"].iloc[0])
     weekend = df[df["t"] == t]
-    train = df[(df["t"] < t) & df["race_done"]]
-    if train["t"].nunique() < args.min_train:
-        sys.exit(f"Only {train['t'].nunique()} earlier finished weekends to learn from; need {args.min_train}.")
-
-    model = PodiumModel(args.model).fit(train)
-    ranked = model.predict(weekend)
     first = weekend.iloc[0]
+    model, source = None, ""
+    artifact = Path(args.model_path)
+    if artifact.exists() and not args.fresh:
+        saved, meta = training.load(artifact)
+        cutoff = (meta["trained_through"]["year"], meta["trained_through"]["round"])
+        if (int(first["year"]), int(first["round"])) > cutoff:  # only races the saved model never saw
+            model, source = saved, f"saved model {artifact} ({meta['candidate']['name']}, trained through {cutoff[0]} round {cutoff[1]})"
+    if model is None:
+        train = df[(df["t"] < t) & df["race_done"]]
+        if train["t"].nunique() < args.min_train:
+            sys.exit(f"Only {train['t'].nunique()} earlier finished weekends to learn from; need {args.min_train}.")
+        model = PodiumModel(args.model).fit(train)
+        source = f"{args.model} fitted on the {model.n_train_weekends} races before this one"
+    ranked = model.predict(weekend)
     kind = "Sprint weekend" if first["is_sprint"] else "conventional weekend"
     print(f"{int(first['year'])} round {int(first['round'])} {first['event']} ({kind})")
-    print(f"Model: {args.model}, trained on {model.n_train_weekends} earlier races\n")
+    print(f"Model: {source}\n")
     print("Predicted podium:")
     for _, r in ranked.dropna(subset=["predicted"]).iterrows():
         print(f"  P{int(r['predicted'])}  {r['driver']:<4} {r['team']:<22} podium {r['p_podium']:>5.1%}   win {r['p_win']:>5.1%}   (qualified P{int(r['quali_pos'])})")
@@ -116,6 +159,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("list", help="show the stored weekends")
     p.set_defaults(func=cmd_list)
 
+    for name, func, text in (("dataset", cmd_dataset, "build the typed training dataset with its splits"),
+                             ("train", cmd_train, "select, evaluate and save the podium model")):  # fmt: skip
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--train-until", type=int, default=2024, help="last training season (default 2024)")
+        p.add_argument("--validation", type=int, default=2025, help="validation season (default 2025)")
+        p.add_argument("--test", type=int, default=2026, help="test season (default 2026)")
+        p.set_defaults(func=func)
+    sub.choices["dataset"].add_argument("--out", default="data/processed", help="output folder (default data/processed)")
+    tr = sub.choices["train"]
+    tr.add_argument("--out", default="models", help="where to save the model and report (default ./models)")
+    tr.add_argument("--dataset-out", default="data/processed", help="where to save the dataset used")
+    tr.add_argument("--bootstrap", type=int, default=2000, help="bootstrap resamples for test intervals")
+    tr.add_argument("--seed", type=int, default=0)
+
     for name, func, text in (("backtest", cmd_backtest, "score the model on past races"), ("predict", cmd_predict, "predict a race's podium")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--model", choices=MODEL_KINDS, default="logreg")
@@ -128,6 +185,8 @@ def build_parser() -> argparse.ArgumentParser:
     pred.add_argument("--year", type=int, help="season (default: the latest stored weekend)")
     pred.add_argument("--round", type=int, help="round number")
     pred.add_argument("--update", action="store_true", help="download the latest sessions of --year first")
+    pred.add_argument("--model-path", default="models/podium_model.joblib", help="saved model from 'f1-mvp train'")
+    pred.add_argument("--fresh", action="store_true", help="ignore the saved model; fit on the races before this one")
     return parser
 
 
