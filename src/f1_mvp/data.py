@@ -27,6 +27,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from f1_mvp import schema
+
 log = logging.getLogger(__name__)
 
 PRACTICE_SESSIONS = {
@@ -153,6 +155,14 @@ def parse_qualifying(results: pd.DataFrame | None) -> pd.DataFrame:
     return out
 
 
+def resequence(pos: pd.Series, *tiebreaks: pd.Series) -> pd.Series:
+    """Renumber positions 1..n keeping their order; ties (a disqualified driver left on the same
+    position by the source) are broken by the tiebreak columns, missing values last."""
+    order = pd.DataFrame({"pos": pos.astype(float), **{f"t{i}": t.astype(float) for i, t in enumerate(tiebreaks)}})
+    order = order.sort_values(list(order.columns), na_position="last", kind="stable")
+    return pd.Series(np.arange(1, len(order) + 1), index=order.index).reindex(pos.index).astype(float)
+
+
 def build_weekend(
     year: int,
     rnd: int,
@@ -193,6 +203,8 @@ def build_weekend(
         start = (frame["quali_pos"].max() if frame["quali_pos"].notna().any() else 0) + 1
         frame.loc[no_quali, "quali_pos"] = np.arange(start, start + no_quali.sum())
     frame["quali_gap"] = quali["gap"].reindex(drivers)
+    # a disqualified driver can share a position with another: the grid (back of it) decides, then lap time
+    frame["quali_pos"] = resequence(frame["quali_pos"], race["grid"].reindex(drivers), frame["quali_gap"])
     frame["sprint_grid"] = sprint["grid"].reindex(drivers)
     frame["sprint_pos"] = sprint["pos"].reindex(drivers)
     frame["sprint_classified"] = sprint["classified"].reindex(drivers).astype("boolean").fillna(False).astype(bool)
@@ -404,11 +416,14 @@ def _update_year(data_dir, year, now, refresh, progress, schedule, loader, writt
 
 
 def load_weekends(data_dir: Path) -> pd.DataFrame:
-    """All stored weekends as one frame, sorted chronologically."""
+    """All stored weekends as one typed, validated frame, sorted chronologically (see ``schema``)."""
     files = sorted((data_dir / "weekends").glob("*.csv"))
     if not files:
-        return pd.DataFrame(columns=COLUMNS)
+        return schema.coerce(pd.DataFrame(columns=COLUMNS))
     frame = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-    for column in ("is_sprint", "sprint_classified", "race_classified", "race_done"):
-        frame[column] = frame[column].fillna(False).astype(bool)
+    # repair weekends stored before resequencing existed (duplicate qualifying positions)
+    frame["quali_pos"] = frame.groupby(["year", "round"], group_keys=False)[["quali_pos", "quali_gap", "grid_pos"]].apply(
+        lambda g: resequence(g["quali_pos"], g["grid_pos"], g["quali_gap"])
+    )
+    frame = schema.validate(schema.coerce(frame))
     return frame.sort_values(["year", "round", "quali_pos"]).reset_index(drop=True)
