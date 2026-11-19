@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from f1_mvp import data, dataset, training
+from f1_mvp import data, dataset, tracking, training
 from f1_mvp.features import build_features
 from f1_mvp.model import MODEL_KINDS, PodiumModel, actual_podium, backtest, by_season, grid_podium, summarize
 
@@ -148,6 +148,21 @@ def cmd_predict(args) -> None:
         print(f"\nSaved to {args.save}")
 
 
+def cmd_track(args) -> None:
+    if args.update:
+        data.setup_fastf1(Path(args.cache_dir))
+        data.update(Path(args.data_dir), [date.today().year], progress=lambda m: None)
+    artifact = Path(args.model_path)
+    if not artifact.exists():
+        sys.exit(f"No saved model at {artifact}. Run: f1-mvp train")
+    model, meta = training.load(artifact)
+    df = _load(args)
+    ledger_path = Path(args.ledger)
+    for year, rnd, event in tracking.record(df, model, meta, tracking.file_sha256(artifact), ledger_path):
+        print(f"Recorded the prediction for {year} round {rnd} {event} before the race.\n")
+    print(tracking.report(df, tracking.read_ledger(ledger_path)))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="f1-mvp", description="Predict the Formula 1 race podium from the weekend's sessions.")
     parser.add_argument("--data-dir", default="data", help="where downloaded weekends are stored (default: ./data)")
@@ -190,6 +205,12 @@ def build_parser() -> argparse.ArgumentParser:
     pred.add_argument("--update", action="store_true", help="download the latest sessions of --year first")
     pred.add_argument("--model-path", default="models/podium_model.joblib", help="saved model from 'f1-mvp train'")
     pred.add_argument("--fresh", action="store_true", help="ignore the saved model; fit on the races before this one")
+
+    p = sub.add_parser("track", help="record predictions before races and score them after")
+    p.add_argument("--update", action="store_true", help="download this season's latest sessions first")
+    p.add_argument("--model-path", default="models/podium_model.joblib", help="saved model from 'f1-mvp train'")
+    p.add_argument("--ledger", default="models/ledger.csv", help="append-only record of predictions")
+    p.set_defaults(func=cmd_track)
     return parser
 
 

@@ -49,6 +49,7 @@ uv run f1-mvp predict                        # podium of the latest stored weeke
 uv run f1-mvp predict --year 2026 --round 21 # a given weekend (race run or still to come)
 uv run f1-mvp predict --update               # download this season's latest sessions first
 
+uv run f1-mvp track --update                 # record predictions before races, score them after
 uv run f1-mvp backtest                       # walk-forward check: predict every past race from earlier races only
 ```
 
@@ -88,6 +89,23 @@ Run `uv run f1-mvp predict --update` after qualifying (and on Sprint weekends af
 saved with an empty race result and predicted with the saved model; it is downloaded again once the race has run.
 Retrain (`f1-mvp train`) from time to time so the model learns from the latest races.
 
+### Scoring races as they are run
+
+The test season above has been looked at, so it is no longer a clean test. Races that have not been run are:
+`f1-mvp track --update` downloads the latest sessions and, for every weekend whose qualifying is done but whose
+race is not, records the saved model's prediction in `models/ledger.csv` with a timestamp and the model file's
+hash. Once the race has run, the recorded probabilities (never recomputed ones) are scored against the result and
+the qualifying and grid baselines. A race that has already run is never recorded.
+
+The window between qualifying and the race is about a day, so run it on a schedule, for example every two hours
+with cron (`crontab -e`):
+
+```text
+17 */2 * * * cd /path/to/f1_mvp && ~/.local/bin/uv run f1-mvp track --update > models/track.log 2>&1
+```
+
+Do not retrain while the ledger is running: its point is to score one frozen model.
+
 ## How it works
 
 ```text
@@ -102,6 +120,7 @@ FastF1 ──► data.py ──► data/weekends/*.csv ──► schema.py ─�
 | `src/f1_mvp/features.py` | Turns the rows into features. Positions become within-weekend percentiles (0 = best, 1 = worst). Form is an exponentially weighted average of earlier races only (half-life 4 races) |
 | `src/f1_mvp/dataset.py` | The training set: features, targets and a split label per row, saved as Parquet with a dataset card (sizes, class balance, missing values, content hash) |
 | `src/f1_mvp/training.py` | Model selection, feature-group selection, the single test evaluation and the saved model |
+| `src/f1_mvp/tracking.py` | The prediction ledger: records predictions before races, scores them after |
 | `src/f1_mvp/evaluation.py` | Per-race scores, baselines, bootstrap intervals and calibration |
 | `src/f1_mvp/model.py` | The model: P(podium) picks the three drivers, P(win) puts them in order. Also the walk-forward backtest |
 | `src/f1_mvp/cli.py` | The `f1-mvp` command |
