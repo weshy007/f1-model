@@ -42,3 +42,11 @@ def test_predict_errors(data_dir, tmp_path):
         main(["--data-dir", str(data_dir), "predict", "--year", "2022", "--round", "2"])  # too few earlier races
     with pytest.raises(SystemExit):
         main(["--data-dir", str(data_dir), "predict", "--year", "2022"])
+
+
+def test_backtest_by_season_and_from_year(data_dir, capsys):
+    main(["--data-dir", str(data_dir), "backtest", "--from-year", "2023"])
+    out = capsys.readouterr().out
+    assert "By season" in out
+    season_table = out.split("By season:")[1]
+    assert "2023" in season_table and "2022" not in season_table

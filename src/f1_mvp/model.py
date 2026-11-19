@@ -150,4 +150,15 @@ def summarize(results: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-__all__ = ["FEATURES", "MODEL_KINDS", "PodiumModel", "backtest", "summarize", "score", "rank_podium"]
+def by_season(results: pd.DataFrame) -> pd.DataFrame:
+    """Per-season averages: podium drivers right and winner right, model against the grid."""
+    columns = {
+        "model_podium_hits": "podium (model)", "grid_podium_hits": "podium (grid)",
+        "model_winner_hit": "winner (model)", "grid_winner_hit": "winner (grid)",
+    }  # fmt: skip
+    table = results.groupby("year")[list(columns)].mean().rename(columns=columns)
+    table.insert(0, "races", results.groupby("year").size())
+    return table
+
+
+__all__ = ["FEATURES", "MODEL_KINDS", "PodiumModel", "backtest", "by_season", "summarize", "score", "rank_podium"]

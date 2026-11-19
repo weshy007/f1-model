@@ -11,7 +11,7 @@ import pandas as pd
 
 from f1_mvp import data
 from f1_mvp.features import build_features
-from f1_mvp.model import MODEL_KINDS, PodiumModel, actual_podium, backtest, grid_podium, summarize
+from f1_mvp.model import MODEL_KINDS, PodiumModel, actual_podium, backtest, by_season, grid_podium, summarize
 
 
 def _load(args) -> pd.DataFrame:
@@ -47,11 +47,15 @@ def cmd_list(args) -> None:
 def cmd_backtest(args) -> None:
     df = _load(args)
     results = backtest(df, args.model, args.min_train)
+    if args.from_year:
+        results = results[results["year"] >= args.from_year]
     if results.empty:
         sys.exit(f"Not enough finished weekends: need more than {args.min_train}.")
     print(f"Walk-forward backtest, {len(results)} races ({args.model}; each race predicted from earlier races only)\n")
     print(summarize(results).to_string(float_format=lambda v: f"{v:.2f}"))
     print(f"\nmean Brier score of P(podium): {results['brier'].mean():.4f}")
+    print("\nBy season:")
+    print(by_season(results).to_string(float_format=lambda v: f"{v:.2f}"))
     if args.verbose:
         cols = ["year", "round", "event", "predicted", "actual", "model_podium_hits", "grid_podium_hits"]
         print("\n" + results[cols].to_string(index=False))
@@ -119,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--save", help="write the results to this CSV file")
         p.set_defaults(func=func)
     sub.choices["backtest"].add_argument("-v", "--verbose", action="store_true", help="list every race")
+    sub.choices["backtest"].add_argument("--from-year", type=int, help="score only races from this season on (training still uses all earlier races)")
     pred = sub.choices["predict"]
     pred.add_argument("--year", type=int, help="season (default: the latest stored weekend)")
     pred.add_argument("--round", type=int, help="round number")
