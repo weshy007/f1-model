@@ -92,7 +92,8 @@ def test_selection_uses_validation_only(ds, monkeypatch):
 
 
 def test_run_selects_scores_and_refits(result, ds):
-    assert result.selection.index[0] == result.candidate.name
+    assert result.candidate.name.startswith(result.selection.index[0])
+    assert result.group_steps[0]["step"] == "start"
     assert result.selection["combined_logloss"].is_monotonic_increasing
     assert np.allclose(result.selection["combined_logloss"], result.selection["podium_logloss"] + result.selection["winner_logloss"])
     assert result.test["races"] == ds.loc[ds["split"] == "test", "t"].nunique()
@@ -100,6 +101,17 @@ def test_run_selects_scores_and_refits(result, ds):
     # final model sees every finished race, never the pending one
     assert result.model.n_train_weekends == ds.loc[ds["race_done"], "t"].nunique()
     assert result.trained_through == (2024, 9)
+
+
+def test_select_groups_only_drops_when_validation_improves(ds):
+    cand = FAST[1]
+    kept, steps = training.select_groups(ds, cand, min_gain=float("inf"))
+    assert kept == cand and len(steps) == 1  # nothing can save an infinite amount
+    reduced, steps = training.select_groups(ds, cand, min_gain=float("-inf"))
+    # always dropping: stops when one group is left, and each step strictly reduces the features
+    assert len(reduced.features) < len(cand.features)
+    assert [s["features"] for s in steps] == sorted((s["features"] for s in steps), reverse=True)
+    assert all(step["step"].startswith("drop ") for step in steps[1:])
 
 
 def test_model_beats_random_on_planted_signal(result):

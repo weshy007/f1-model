@@ -8,8 +8,10 @@ Protocol:
    is an ordered P1-P3: the podium probabilities pick the three drivers and the win probabilities
    order them, so both must be good. Log-loss is a proper scoring rule (it rewards honest
    probabilities) and far less noisy than hit counts on ~24 races.
-2. **Ablation on validation.** The chosen candidate is refitted without each feature group, to see
-   what each group (practice, qualifying, Sprint, form) is worth.
+2. **Feature-group selection on validation.** Starting from the chosen candidate, feature groups
+   (practice, qualifying, Sprint, form) are removed one at a time (backward elimination) while
+   removing one lowers the validation combined log-loss by more than ``MIN_GAIN``. The ablation
+   table of the final feature set is reported, so the value of each kept group is visible.
 3. **One test evaluation.** The chosen candidate is refitted on train + validation and scored once on
    *test*, with bootstrap intervals over races and paired differences against the baselines.
 4. **Final model.** Refitted on every finished race (train + validation + test) for predicting
@@ -19,7 +21,7 @@ Protocol:
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -92,6 +94,33 @@ def ablation(ds: pd.DataFrame, cand: Candidate) -> pd.DataFrame:
     return table
 
 
+MIN_GAIN = 0.01  # combined log-loss a group must save on validation to be dropped
+
+
+def select_groups(ds: pd.DataFrame, cand: Candidate, min_gain: float = MIN_GAIN) -> tuple[Candidate, list[dict]]:
+    """Backward elimination of feature groups on validation; returns the reduced candidate and the steps."""
+    train, val = ds[ds["split"] == "train"], ds[ds["split"] == "validation"]
+    current = cand
+    score = _summary(evaluate(current.build(), train, val))[SELECTION_METRIC]
+    steps = [{"step": "start", "features": len(current.features), SELECTION_METRIC: score}]
+    while True:
+        trials = {}
+        for group, columns in FEATURE_GROUPS.items():
+            kept = tuple(f for f in current.features if f not in columns)
+            if kept == current.features or not kept:
+                continue
+            trials[group] = (kept, _summary(evaluate(current.build(list(kept)), train, val))[SELECTION_METRIC])
+        if not trials:
+            break
+        group, (kept, trial_score) = min(trials.items(), key=lambda kv: kv[1][1])
+        if score - trial_score <= min_gain:
+            break
+        current = replace(current, name=f"{current.name} -{group}", features=kept)
+        score = trial_score
+        steps.append({"step": f"drop {group}", "features": len(kept), SELECTION_METRIC: score})
+    return current, steps
+
+
 def test_report(ds: pd.DataFrame, cand: Candidate, n_boot: int = 2000, seed: int = 0) -> dict:
     """Fit on train + validation, score the test races once."""
     fit_on = ds[ds["split"].isin(["train", "validation"])]
@@ -123,6 +152,7 @@ class TrainResult:
     test: dict
     model: PodiumModel
     trained_through: tuple[int, int]
+    group_steps: list[dict] = field(default_factory=list)
 
 
 def run(ds: pd.DataFrame, candidates: list[Candidate] | None = None, n_boot: int = 2000, seed: int = 0) -> TrainResult:
@@ -132,12 +162,13 @@ def run(ds: pd.DataFrame, candidates: list[Candidate] | None = None, n_boot: int
     selection = select(ds, candidates or default_candidates())
     best_name = selection.index[0]
     best = next(c for c in (candidates or default_candidates()) if c.name == best_name)
+    best, steps = select_groups(ds, best)
     ablation_table = ablation(ds, best)
     report = test_report(ds, best, n_boot, seed)
     finished = ds[ds["race_done"].astype(bool)]
     final = best.build().fit(finished)
     last = finished.sort_values("t").iloc[-1]
-    return TrainResult(best, selection, ablation_table, report, final, (int(last["year"]), int(last["round"])))
+    return TrainResult(best, selection, ablation_table, report, final, (int(last["year"]), int(last["round"])), steps)
 
 
 def save(result: TrainResult, out_dir: Path, dataset_card: dict | None = None) -> Path:
@@ -157,6 +188,7 @@ def save(result: TrainResult, out_dir: Path, dataset_card: dict | None = None) -
     report = {
         **meta,
         "validation_selection": result.selection.round(4).reset_index().to_dict(orient="records"),
+        "validation_group_selection": result.group_steps,
         "validation_ablation": result.ablation.round(4).reset_index().to_dict(orient="records"),
         "test": {
             "races": result.test["races"],
@@ -182,7 +214,10 @@ def format_report(result: TrainResult) -> str:
         "MODEL SELECTION (fit on train, scored on validation; sorted by combined log-loss = podium + winner)",
         result.selection.to_string(float_format=fmt),
         "",
-        f"chosen: {result.candidate.name}",
+        "FEATURE-GROUP SELECTION (validation, backward elimination)",
+        *(f"  {s['step']:<20} {s['features']:>2} features  combined log-loss {s[SELECTION_METRIC]:.3f}" for s in result.group_steps),
+        "",
+        f"chosen: {result.candidate.name}  ({len(result.candidate.features)} features)",
         "",
         "ABLATION (validation; logloss_change > 0 means the removed group was helping)",
         result.ablation.to_string(float_format=fmt),
