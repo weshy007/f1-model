@@ -113,19 +113,22 @@ def cmd_predict(args) -> None:
         t = int(match["t"].iloc[0])
     weekend = df[df["t"] == t]
     first = weekend.iloc[0]
-    model, source = None, ""
+    model, source, config = None, "", None
     artifact = Path(args.model_path)
     if artifact.exists() and not args.fresh:
         saved, meta = training.load(artifact)
         cutoff = (meta["trained_through"]["year"], meta["trained_through"]["round"])
         if (int(first["year"]), int(first["round"])) > cutoff:  # only races the saved model never saw
             model, source = saved, f"saved model {artifact} ({meta['candidate']['name']}, trained through {cutoff[0]} round {cutoff[1]})"
+        else:  # the saved model saw this race: refit its configuration on the earlier races only
+            config = (PodiumModel(saved.kind, dict(saved.params), list(saved.features), saved.normalize), meta["candidate"]["name"])
     if model is None:
         train = df[(df["t"] < t) & df["race_done"]]
         if train["t"].nunique() < args.min_train:
             sys.exit(f"Only {train['t'].nunique()} earlier finished weekends to learn from; need {args.min_train}.")
-        model = PodiumModel(args.model).fit(train)
-        source = f"{args.model} fitted on the {model.n_train_weekends} races before this one"
+        model, name = config or (PodiumModel(args.model), args.model)
+        model.fit(train)
+        source = f"{name} fitted on the {model.n_train_weekends} races before this one"
     ranked = model.predict(weekend)
     kind = "Sprint weekend" if first["is_sprint"] else "conventional weekend"
     print(f"{int(first['year'])} round {int(first['round'])} {first['event']} ({kind})")
