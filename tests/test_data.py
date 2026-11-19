@@ -37,15 +37,30 @@ def test_long_run_gaps_needs_enough_laps_and_drops_outliers():
     assert gaps["BBB"] == pytest.approx((96 / 95.4 - 1) * 100)
 
 
-def test_quali_gaps_uses_best_segment():
+def test_quali_gaps_follow_the_deciding_segment_when_conditions_change():
+    # Q3 is wet (~10% slower): the pole sitter's Q3 lap is slower than everyone's dry Q2 lap
     res = make_results(
-        ["AAA", "BBB"], ["T1", "T2"],
-        Q1=pd.to_timedelta([91.0, 90.5], unit="s"), Q2=pd.to_timedelta([90.0, np.nan], unit="s"),
-        Q3=pd.to_timedelta([np.nan, np.nan], unit="s"),
+        ["POL", "SEC", "OUT"], ["T1", "T2", "T3"],
+        Q1=pd.to_timedelta([91.0, 91.2, 91.3], unit="s"),
+        Q2=pd.to_timedelta([90.0, 90.1, 90.4], unit="s"),
+        Q3=pd.to_timedelta([99.0, 99.5, np.nan], unit="s"),
     )  # fmt: skip
     gaps = data.quali_gaps(res)
-    assert gaps["AAA"] == pytest.approx(0.0)
-    assert gaps["BBB"] == pytest.approx((90.5 / 90 - 1) * 100)
+    assert gaps["POL"] == pytest.approx(0.0)  # pole, though 90.0 was the fastest lap of the day
+    assert gaps["SEC"] == pytest.approx((99.5 / 99.0 - 1) * 100)
+    # OUT's Q2 lap carried to Q3 conditions with the median Q2 -> Q3 ratio of POL and SEC
+    ratio = np.median([99.0 / 90.0, 99.5 / 90.1])
+    assert gaps["OUT"] == pytest.approx((90.4 * ratio / 99.0 - 1) * 100)
+    assert gaps.rank().tolist() == [1, 2, 3]
+
+
+def test_quali_gaps_ignore_empty_segments():
+    res = make_results(
+        ["AAA", "BBB"], ["T1", "T2"],
+        Q1=pd.to_timedelta([91.0, 91.5], unit="s"), Q2=pd.to_timedelta([np.nan, np.nan], unit="s"),
+    )  # fmt: skip
+    gaps = data.quali_gaps(res)
+    assert gaps["BBB"] == pytest.approx((91.5 / 91.0 - 1) * 100)
 
 
 def test_parse_results_handles_retirements_and_pit_lane_start():

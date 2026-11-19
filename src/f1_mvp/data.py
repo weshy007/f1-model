@@ -106,16 +106,32 @@ def long_run_gaps(laps: pd.DataFrame | None, min_laps: int = LONG_RUN_MIN_LAPS) 
 
 
 def quali_gaps(results: pd.DataFrame) -> pd.Series:
-    """Best of Q1/Q2/Q3 per driver as a % gap to the fastest time, indexed by abbreviation."""
+    """Qualifying pace as a % gap to pole, indexed by abbreviation, comparable across Q1/Q2/Q3.
+
+    Conditions change between segments (rain, track evolution), so the best lap of the whole session
+    can come from an earlier segment than the one that decided the order. Each driver is measured in
+    the last segment they set a time in; that time is carried forward to the final segment's
+    conditions with the median ratio between consecutive segments, taken over the drivers who set a
+    time in both. The gap is then relative to the fastest of these equivalent times.
+    """
     cols = [c for c in ("Q1", "Q2", "Q3") if c in results]
     if not cols:
         return pd.Series(dtype=float)
     times = results[cols].apply(lambda c: pd.to_timedelta(c).dt.total_seconds())
-    best = times.min(axis=1)
-    best.index = results["Abbreviation"].to_numpy()
-    if best.notna().sum() == 0:
+    times.index = results["Abbreviation"].to_numpy()
+    times = times.loc[:, times.notna().any()]  # segments nobody set a time in
+    if times.empty:
         return pd.Series(dtype=float)
-    return (best / best.min() - 1) * 100
+    equivalent = pd.Series(np.nan, index=times.index)
+    for k, col in enumerate(times.columns):
+        factor = 1.0
+        for a, b in zip(times.columns[k:-1], times.columns[k + 1 :], strict=False):
+            both = times[a].notna() & times[b].notna()
+            if both.any():
+                factor *= float((times.loc[both, b] / times.loc[both, a]).median())
+        last_here = times[col].notna() & times[times.columns[k + 1 :]].isna().all(axis=1)
+        equivalent[last_here] = times.loc[last_here, col] * factor
+    return (equivalent / equivalent.min() - 1) * 100
 
 
 def parse_results(results: pd.DataFrame | None) -> pd.DataFrame:
