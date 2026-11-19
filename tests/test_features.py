@@ -64,3 +64,25 @@ def test_pending_race_still_gets_features():
     assert last["podium"].sum() == 0
     assert last["driver_form"].notna().all()
     assert last["grid_pct"].notna().all()  # falls back to the qualifying order
+
+
+def test_grid_is_not_a_model_feature():
+    """The official grid is unknown before the race: using it would be train/serve skew."""
+    assert "grid_pct" not in FEATURES and "grid_penalty" not in FEATURES
+
+
+def test_team_form_follows_constructor_lineage():
+    world = synthetic_world(n_weekends=4)
+    renamed = world.copy()
+    late = renamed["round"] >= 3
+    renamed.loc[late & renamed["team"].eq("Team0"), "team"] = "Red Bull Racing"
+    renamed.loc[~late & renamed["team"].eq("Team0"), "team"] = "Red Bull"
+    df = build_features(renamed)
+    after_rename = df[(df["round"] == 3) & (df["team"] == "Red Bull Racing")]
+    assert after_rename["team_form"].notna().all()  # history carried over from "Red Bull"
+
+
+def test_feature_dtypes(world):
+    df = build_features(world)
+    assert (df[FEATURES].dtypes == "float32").all()
+    assert df["podium"].dtype == "int8"

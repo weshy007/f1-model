@@ -15,7 +15,7 @@ def test_score():
 
 def test_rank_podium_picks_three_by_podium_and_orders_by_win():
     weekend = pd.DataFrame(
-        {"driver": list("ABCDE"), "p_podium": [0.9, 0.8, 0.7, 0.1, 0.2], "p_win": [0.2, 0.5, 0.1, 0.0, 0.0], "grid_pct": [0, 0.25, 0.5, 0.75, 1]}
+        {"driver": list("ABCDE"), "p_podium": [0.9, 0.8, 0.7, 0.1, 0.2], "p_win": [0.2, 0.5, 0.1, 0.0, 0.0], "quali_pct": [0, 0.25, 0.5, 0.75, 1]}
     )
     ranked = rank_podium(weekend)
     assert ranked.dropna(subset=["predicted"])["driver"].tolist() == ["B", "A", "C"]

@@ -71,7 +71,7 @@ class PodiumModel:
 def rank_podium(weekend: pd.DataFrame) -> pd.DataFrame:
     """Pick the three most likely podium finishers and order them by win chance."""
     out = weekend.copy()
-    top = out.sort_values(["p_podium", "grid_pct"], ascending=[False, True]).head(3)
+    top = out.sort_values(["p_podium", "quali_pct"], ascending=[False, True]).head(3)
     order = top.sort_values(["p_win", "p_podium"], ascending=False).index
     out["predicted"] = np.nan
     out.loc[order, "predicted"] = np.arange(1, len(order) + 1)
