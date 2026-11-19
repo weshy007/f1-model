@@ -11,3 +11,4 @@ wheels/
 .venv
 /data
 /fastf1_cache
+.env
