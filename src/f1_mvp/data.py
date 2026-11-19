@@ -224,6 +224,22 @@ def setup_fastf1(cache_dir: Path) -> None:
     fastf1.set_log_level("ERROR")
 
 
+def load_env(path: Path = Path(".env")) -> None:
+    """Read ``KEY=VALUE`` lines from a .env file into the environment (existing variables win).
+
+    ``F1_EMAIL`` is accepted as another name for ``F1_USERNAME``, the variable FastF1 reads.
+    """
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.removeprefix("export ").split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+    if os.environ.get("F1_EMAIL") and not os.environ.get("F1_USERNAME"):
+        os.environ["F1_USERNAME"] = os.environ["F1_EMAIL"]
+
+
 def has_f1_credentials() -> bool:
     return bool(os.environ.get("F1_USERNAME") and os.environ.get("F1_PASSWORD"))
 

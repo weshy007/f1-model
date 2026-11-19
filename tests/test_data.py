@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -197,3 +199,23 @@ def test_update_stops_requesting_practice_without_lap_timing(tmp_path, monkeypat
                 schedule=_two_weekend_schedule(), loader=loader)  # fmt: skip
     assert (1, "Practice 1") in calls
     assert (2, "Practice 1") not in calls and (2, "Qualifying") in calls
+
+
+def test_load_env_reads_file_and_maps_email(tmp_path, monkeypatch):
+    for key in ("F1_USERNAME", "F1_PASSWORD", "F1_EMAIL"):
+        monkeypatch.delenv(key, raising=False)
+    env = tmp_path / ".env"
+    env.write_text('# comment\nF1_PASSWORD="secret"\nexport F1_EMAIL=me@example.com')
+    data.load_env(env)
+    assert data.has_f1_credentials()
+    assert os.environ["F1_USERNAME"] == "me@example.com"
+    assert os.environ["F1_PASSWORD"] == "secret"
+
+
+def test_load_env_does_not_override_existing(tmp_path, monkeypatch):
+    monkeypatch.setenv("F1_PASSWORD", "from-shell")
+    env = tmp_path / ".env"
+    env.write_text("F1_PASSWORD=from-file\n")
+    data.load_env(env)
+    assert os.environ["F1_PASSWORD"] == "from-shell"
+    data.load_env(tmp_path / "missing.env")  # no file: nothing happens

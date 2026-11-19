@@ -129,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    data.load_env()  # F1 account credentials, if kept in ./.env
     if args.command == "predict" and (args.year is None) != (args.round is None):
         parser.error("give both --year and --round, or neither (= the latest stored weekend)")
     args.func(args)
