@@ -1,6 +1,6 @@
-# f1-mvp: Formula 1 podium predictor
+# Formula 1 Model: F1 podium Predictor
 
-`f1-mvp` predicts the top three finishers of a Formula 1 Grand Prix. It makes the prediction after the last session
+The predicts the top three finishers of a Formula 1 Grand Prix. It makes the prediction after the last session
 before the race (qualifying, or the Sprint on Sprint weekends) and can learn from the whole weekend:
 
 - **Practice 1, 2 and 3**: each driver's best lap and long-run pace
